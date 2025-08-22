@@ -1,0 +1,505 @@
+/**********************************************************
+ * BUSCAS EM GRAFOS — VERSÃO COM DESTACAR CAMINHO FINAL
+ * Algoritmos: BFS, DFS, Dijkstra, A* e Greedy
+ * → Cada execução reconstrói o grafo (ajuste manual do layout se desejar).
+ * → Execute UM algoritmo por vez: descomente uma chamada na seção EXECUÇÃO.
+ **********************************************************/
+
+// ==== IMPORTS AV ====
+const { GraphTracer, LogTracer, Tracer, Layout, VerticalLayout } = require('algorithm-visualizer');
+
+
+
+// ==== HEURÍSTICA (usada só no A* e Greedy) ====
+const H = {
+  "BR101-Esplanada": 17.1,
+  "BR101-Içara": 21.5,
+  "BR101-Jaguaruna": 31.8,
+  "BR101-Sangão": 20.4,
+  "BR101-Via rápida": 12.0,
+  "Braço do Norte": 42.2,
+  "Cocal do Sul": 8.8,
+  "Criciúma": 0.0,
+  "Gravatal": 38.4,
+  "Morro da Fumaça": 15.3,
+  "Orleans": 42.1,
+  "Pedras Grandes": 16.1,
+  "São Ludgero": 22.7,
+  "Treze de Maio": 23.0,
+  "Tubarão": 42.5,
+  "Urussanga": 17.7
+};
+
+// ==== ARESTAS (km) — grafo não dirigido ====
+const EDGES_KM_DIDACTIC = [
+  ["Tubarão", "Gravatal", 20],
+  ["Gravatal", "Braço do Norte", 15],
+  ["Braço do Norte", "São Ludgero", 6],
+  ["São Ludgero", "Orleans", 13],
+  ["Orleans", "Urussanga", 19],
+  ["Orleans", "Pedras Grandes", 26],
+  ["Tubarão", "Pedras Grandes", 26],
+  ["Tubarão", "Treze de Maio", 25],
+  ["Treze de Maio", "Morro da Fumaça", 14],
+  ["Tubarão", "BR101-Jaguaruna", 17],
+  ["BR101-Jaguaruna", "BR101-Sangão", 7],
+  ["BR101-Sangão", "Morro da Fumaça", 10],
+  ["BR101-Sangão", "BR101-Esplanada", 10],
+  ["Morro da Fumaça", "Urussanga", 14],
+  ["Urussanga", "Cocal do Sul", 9],
+  ["Cocal do Sul", "Criciúma", 10],
+  ["Criciúma", "Morro da Fumaça", 13],
+  ["Morro da Fumaça", "BR101-Esplanada", 5],
+  ["BR101-Esplanada", "BR101-Içara", 10],
+  ["BR101-Içara", "BR101-Via rápida", 5],
+  ["Criciúma", "BR101-Via rápida", 12],
+  ["Criciúma", "BR101-Içara", 14]
+];
+
+const START = 'Tubarão';
+const GOAL  = 'Criciúma';
+
+// ==== VISUALIZAÇÃO: sempre reconstrói o grafo ====
+const G = new GraphTracer('Grafo (SC)').weighted().directed(false);
+const Log = new LogTracer('Log');
+Layout.setRoot(new VerticalLayout([G, Log]));
+
+(function initGraph(){
+  let nodes = new Set();
+  for (let i = 0; i < EDGES_KM_DIDACTIC.length; i++) {
+    nodes.add(EDGES_KM_DIDACTIC[i][0]);
+    nodes.add(EDGES_KM_DIDACTIC[i][1]);
+  }
+  nodes = Array.from(nodes);
+  for (let n = 0; n < nodes.length; n++) G.addNode(nodes[n]);
+  for (let e = 0; e < EDGES_KM_DIDACTIC.length; e++) {
+    const [u, v, w] = EDGES_KM_DIDACTIC[e];
+    G.addEdge(u, v, w);
+    G.addEdge(v, u, w);
+  }
+  if (G.layoutCircle) {
+    G.layoutCircle();
+    Tracer.delay();
+  }
+  G.select(START);  // START azul (mantém selecionado)
+})();
+
+function buildAdjacencyList() {
+  const adjList = {};
+
+  for (const [u, v, w] of EDGES_KM_DIDACTIC) {
+    if (!adjList[u]) adjList[u] = [];
+    if (!adjList[v]) adjList[v] = [];
+    adjList[u].push({ node: v, weight: w });
+    adjList[v].push({ node: u, weight: w }); // como o grafo é não dirigido
+  }
+
+  return adjList;
+}
+
+
+function showPath(predecessor, start, goal) {
+  const path = [];
+  let current = goal;
+
+  if (!predecessor[current]) {
+    Log.println("Nenhum caminho encontrado até o objetivo.");
+    return;
+  }
+
+  while (current !== start) {
+    const prev = predecessor[current];
+    if (prev === undefined) {
+      Log.println("Erro: predecessor não definido para " + current);
+      return;
+    }
+    G.select(prev, current);   // cinza → azul
+    G.select(current, prev);      // destaca aresta
+    path.unshift(current);
+    current = prev;
+    Tracer.delay();
+  }
+
+  path.unshift(start);
+  G.updateNode(goal, `${goal} ✔️`);
+  G.select(goal);
+  Log.println("Caminho vencedor: " + path.join(" → "));
+}
+
+
+// ======= DEFINIÇÃO DE PRIORITY QUEUE =======
+class PriorityQueue {
+  constructor(comparator = (a, b) => a < b) {
+    this._heap = [];
+    this._comparator = comparator;
+  }
+
+  size() {
+    return this._heap.length;
+  }
+
+  isEmpty() {
+    return this.size() === 0;
+  }
+
+  peek() {
+    return this._heap[0];
+  }
+
+  push(...values) {
+    for (let value of values) {
+      this._heap.push(value);
+      this._siftUp();
+    }
+  }
+
+  pop() {
+    const poppedValue = this.peek();
+    const bottom = this.size() - 1;
+    if (bottom > 0) {
+      this._swap(0, bottom);
+    }
+    this._heap.pop();
+    this._siftDown();
+    return poppedValue;
+  }
+
+  _greater(i, j) {
+    return this._comparator(this._heap[i], this._heap[j]);
+  }
+
+  _swap(i, j) {
+    [this._heap[i], this._heap[j]] = [this._heap[j], this._heap[i]];
+  }
+
+  _siftUp() {
+    let node = this.size() - 1;
+    while (node > 0 && this._greater(node, Math.floor((node - 1) / 2))) {
+      this._swap(node, Math.floor((node - 1) / 2));
+      node = Math.floor((node - 1) / 2);
+    }
+  }
+
+  _siftDown() {
+    let node = 0;
+    while (
+      (2 * node + 1 < this.size() && this._greater(2 * node + 1, node)) ||
+      (2 * node + 2 < this.size() && this._greater(2 * node + 2, node))
+    ) {
+      let maxChild = (2 * node + 2 < this.size() && this._greater(2 * node + 2, 2 * node + 1))
+        ? 2 * node + 2
+        : 2 * node + 1;
+      this._swap(node, maxChild);
+      node = maxChild;
+    }
+  }
+}
+
+function colorGoalGreen() {
+  G.updateNode(GOAL, `${GOAL} 🎯`);
+  G.select(GOAL);  // verde se você personalizar o estilo no AV
+  Tracer.delay();
+}
+
+function safeSelect(node, fromNode = null) {
+  if (node === START) return; // START já está azul
+  if (node === GOAL) return;  // GOAL será pintado de verde apenas no final
+
+  if (fromNode) {
+    G.select(node, fromNode);  // destaca aresta também
+  } else {
+    G.select(node);
+  }
+
+  Tracer.delay();
+}
+
+
+
+
+// ==== BFS EXEMPLO ====
+function bfs(start, goal) {
+  const queue = [start];
+  const visited = {};
+  const predecessor = {};
+  visited[start] = true;
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    Log.println("Expandindo: " + current);
+
+    if (current === goal) {
+      showPath(predecessor, start, goal);
+      return;
+    }
+
+    for (let e = 0; e < EDGES_KM_DIDACTIC.length; e++) {
+      const [u, v] = EDGES_KM_DIDACTIC[e];
+      let neighbor = null;
+      if (u === current) neighbor = v;
+      else if (v === current) neighbor = u;
+
+      if (neighbor && !visited[neighbor]) {
+        visited[neighbor] = true;
+        predecessor[neighbor] = current;
+        queue.push(neighbor);
+        if (neighbor !== goal) G.visit(neighbor); // rosa
+        G.select(current, neighbor);           // cinza → azul
+        Tracer.delay();
+      }
+    }
+  }
+
+  Log.println("Objetivo não encontrado.");
+}
+
+function dfs(start, goal) {
+  const stack = [start];
+  const visited = {};
+  const predecessor = {};
+  let found = false;
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+
+    if (visited[current]) continue;
+    visited[current] = true;
+
+    G.visit(current); // azul: nó expandido
+    Tracer.delay();
+
+    if (current === goal) {
+      Log.println(`Objetivo "${goal}" alcançado!`);
+      found = true;
+      break;
+    }
+
+    // Buscar vizinhos nas arestas
+    for (const [u, v] of EDGES_KM_DIDACTIC) {
+      let neighbor = null;
+      if (u === current && !visited[v]) neighbor = v;
+      else if (v === current && !visited[u]) neighbor = u;
+
+      if (neighbor && !(neighbor in predecessor)) {
+        predecessor[neighbor] = current;
+        stack.push(neighbor);
+
+        // Visual: mostra aresta percorrida
+        G.select(neighbor, current);
+        Tracer.delay();
+
+        // Visual: nó ainda não expandido (rosa)
+        if (neighbor !== goal) {
+          G.leave(neighbor);
+          Tracer.delay();
+        }
+      }
+    }
+  }
+
+  // Mostrar caminho final (se encontrado)
+  if (found) {
+    let path = [goal];
+    let current = goal;
+    while (current !== start) {
+      const prev = predecessor[current];
+      if (!prev) break;
+      G.select(current, prev);  // reforça a aresta final
+      path.unshift(prev);
+      current = prev;
+      Tracer.delay();
+    }
+
+    Log.println('Caminho encontrado (DFS): ' + path.join(' → '));
+    G.select(start); // mantém azul
+    G.select(goal);  // marca GOAL
+  } else {
+    Log.println(`Não foi possível alcançar "${goal}" com DFS.`);
+  }
+}
+
+function greedy(start, goal) {
+  const pq = new PriorityQueue((a, b) => a.priority < b.priority);
+  const visited = new Set();
+  const predecessor = {};
+  const visitedCount = {};
+  const adjList = buildAdjacencyList();
+
+  pq.push({ node: start, priority: H[start] });
+
+  while (!pq.isEmpty()) {
+    const { node: current } = pq.pop();
+
+    if (visited.has(current)) continue;
+    visited.add(current);
+    visitedCount[current] = (visitedCount[current] || 0) + 1;
+
+    if (current !== start) safeSelect(current, predecessor[current]);
+
+    if (current === goal) {
+      colorGoalGreen();
+      showPath(predecessor, start, goal);
+      return;
+    }
+
+    for (const neighbor of adjList[current] || []) {
+      if (!visited.has(neighbor.node)) {
+        pq.push({ node: neighbor.node, priority: H[neighbor.node] });
+        if (!predecessor[neighbor.node]) {
+          predecessor[neighbor.node] = current;
+        }
+      }
+    }
+  }
+}
+
+function astar(start, goal) {
+  // Recria lista de adjacência a partir das arestas
+  const adjList = {};
+  for (const [u, v, w] of EDGES_KM_DIDACTIC) {
+    if (!adjList[u]) adjList[u] = [];
+    if (!adjList[v]) adjList[v] = [];
+    adjList[u].push({ node: v, weight: w });
+    adjList[v].push({ node: u, weight: w }); // grafo não dirigido
+  }
+
+  const openSet = new PriorityQueue((a, b) => a.f < b.f);
+  const gScore = {};
+  const fScore = {};
+  const cameFrom = {};
+  const visited = new Set();
+
+  // inicialização
+  for (const node in adjList) {
+    gScore[node] = Infinity;
+    fScore[node] = Infinity;
+  }
+
+  gScore[start] = 0;
+  fScore[start] = H[start];
+  openSet.push({ node: start, f: fScore[start] });
+
+  while (!openSet.isEmpty()) {
+    const { node: current } = openSet.pop();
+
+    if (visited.has(current)) continue;
+    visited.add(current);
+
+    if (current !== start && current !== goal) {
+      G.select(current); // azul para nó expandido
+      Tracer.delay();
+    }
+
+    if (current === goal) {
+      colorGoalGreen();
+
+      // destacar caminho vencedor
+      let path = [goal];
+      let node = goal;
+      while (cameFrom[node]) {
+        const prev = cameFrom[node];
+        G.select(node, prev);
+        path.unshift(prev);
+        node = prev;
+        Tracer.delay();
+      }
+
+      Log.println(`Caminho vencedor: ${path.join(' → ')}`);
+      return;
+    }
+
+    for (const neighborData of adjList[current]) {
+      const { node: neighbor, weight } = neighborData;
+      const tentativeG = gScore[current] + weight;
+
+      if (tentativeG < gScore[neighbor]) {
+        cameFrom[neighbor] = current;
+        gScore[neighbor] = tentativeG;
+        fScore[neighbor] = tentativeG + H[neighbor];
+
+        openSet.push({ node: neighbor, f: fScore[neighbor] });
+
+        if (!visited.has(neighbor)) {
+          G.visit(neighbor, current); // rosa
+          Tracer.delay();
+        }
+      }
+    }
+  }
+
+  Log.println('Objetivo não alcançado.');
+}
+
+function dijkstra(start, goal) {
+  const distances = {};
+  const visited = {};
+  const predecessor = {};
+  const pq = [];
+
+  for (const [u, v, w] of EDGES_KM_DIDACTIC) {
+    distances[u] = Infinity;
+    distances[v] = Infinity;
+  }
+
+  distances[start] = 0;
+  pq.push([0, start]);
+
+  while (pq.length > 0) {
+    // Ordena pela menor distância (simula min-heap)
+    pq.sort((a, b) => a[0] - b[0]);
+    const [dist, current] = pq.shift();
+
+    if (visited[current]) continue;
+    visited[current] = true;
+
+    // Expande nó (azul)
+    if (current !== start && current !== goal) G.leave(current);
+    Tracer.delay();
+
+    if (current === goal) {
+      colorGoalGreen();
+      break;
+    }
+
+    for (const [u, v, w] of EDGES_KM_DIDACTIC) {
+      const neighbor = (u === current) ? v : (v === current) ? u : null;
+      if (!neighbor || visited[neighbor]) continue;
+
+      const newDist = distances[current] + w;
+      if (newDist < distances[neighbor]) {
+        distances[neighbor] = newDist;
+        predecessor[neighbor] = current;
+        pq.push([newDist, neighbor]);
+
+        G.visit(neighbor);        // Rosa
+        G.select(neighbor, current); // Aresta percorrida
+        Tracer.delay();
+      }
+    }
+  }
+
+  // Log do caminho vencedor
+  let current = goal;
+  const path = [current];
+  while (current !== start) {
+    const prev = predecessor[current];
+    if (!prev) break;
+    G.select(current, prev); // Destaca caminho (funciona uma vez por aresta)
+    path.unshift(prev);
+    current = prev;
+    Tracer.delay();
+  }
+
+  Log.println(`Caminho encontrado (Dijkstra): ${path.join(" → ")}`);
+}
+
+
+
+
+
+// ==== EXECUÇÃO: DESCOMENTE UM ALGORITMO ====
+//bfs(START, GOAL);
+//dfs(START, GOAL);
+dijkstra(START, GOAL);
+//astar(START, GOAL);
+//greedy(START, GOAL);
